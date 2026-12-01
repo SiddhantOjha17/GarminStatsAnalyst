@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 import { useApi } from "./api";
 import SyncButton from "./components/SyncButton";
@@ -18,10 +18,14 @@ export default function App() {
   const [rk, setRk] = useState(0);                   // bumped after a sync so data pages reload
   const { data: st } = useApi("/status", [rk]);
   const refreshed = useCallback(() => setRk((k) => k + 1), []);
+  useEffect(() => {                                     // an import elsewhere in the app announces it finished
+    window.addEventListener("data-changed", refreshed);
+    return () => window.removeEventListener("data-changed", refreshed);
+  }, [refreshed]);
   return (
     <div className="app">
       <nav className="nav">
-        <h1>dbdt · Cirqa insights</h1>
+        <h1>Garmin insights</h1>
         <SyncButton onDone={refreshed} />
         {links.map(([to, l]) => <NavLink key={to} to={to} end={to === "/"} className={({ isActive }) => (isActive ? "active" : "")}>{l}</NavLink>)}
         <div className="foot">{st ? (st.days ? `${st.days} days · to ${st.last}${st.demo ? " · DEMO DATA" : ""}` : "No data yet") : ""}</div>

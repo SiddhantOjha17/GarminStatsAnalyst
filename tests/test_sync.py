@@ -88,4 +88,26 @@ def test_not_logged_in_reports_auth_required(client, monkeypatch):
 def test_double_click_returns_409(client, monkeypatch):
     monkeypatch.setattr(garmin_sync, "get_client", lambda: FakeGarmin())
     routes.SYNC.update(state="running")
-    assert client.post("/api/sync").status_code == 409
+    try:
+        assert client.post("/api/sync").status_code == 409
+    finally:
+        routes.SYNC.update(state="idle")           # global state must not leak into other tests
+
+
+def test_logged_in_requires_a_real_token_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(garmin_sync, "TOKEN_DIR", tmp_path / "tok")
+    (tmp_path / "tok").mkdir()                      # folder exists (created before login) but no tokens yet
+    assert garmin_sync.has_tokens() is False
+    (tmp_path / "tok" / "garmin_tokens.json").write_text("{}")
+    assert garmin_sync.has_tokens() is True
+
+
+def test_export_import_sets_sync_resume_point(tmp_path):
+    from test_export_import import build
+    from app.ingest.export_import import import_export
+    c = db.connect(tmp_path / "r.db")
+    import_export(c, build(tmp_path))
+    assert c.execute("SELECT value FROM sync_state WHERE key='last_synced'").fetchone()[0] == "2026-11-06"
+    c.execute("INSERT OR REPLACE INTO sync_state VALUES ('last_synced', '2026-12-01')")   # a later sync must never be rewound
+    import_export(c, tmp_path / "export")
+    assert c.execute("SELECT value FROM sync_state WHERE key='last_synced'").fetchone()[0] == "2026-12-01"

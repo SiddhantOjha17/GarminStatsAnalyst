@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { css, useApi } from "../api";
 import Chart from "../components/Chart";
 import { NoData } from "../components/Common";
+import Info from "../components/Info";
+import { METRIC_INFO } from "../infoIds";
 
 const ALL: [string, string][] = [["hrv_overnight_avg", "HRV"], ["rhr", "Resting HR"], ["sleep_h", "Sleep (h)"], ["sleep_score", "Sleep score"],
   ["stress_avg", "Stress"], ["body_battery_high", "Body Battery"], ["spo2_avg", "SpO2"], ["skin_temp_dev", "Skin temp"], ["steps", "Steps"], ["vo2max", "VO2 max"]];
@@ -34,11 +36,11 @@ export default function Trends() {
   const toggle = (k: string) => setSel((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k].slice(-6)));
   return (
     <>
-      <h2>Trends</h2><p className="sub">Line = daily value · dashed = your 60-day median · shaded = your usual range (±1 robust SD) · orange line = detected level shift.</p>
+      <h2>Trends <Info id="trends_legend" /></h2><p className="sub">Line = daily value · dashed = your 60-day median · shaded = your usual range (±1 robust SD) · orange line = detected level shift.</p>
       <div className="tabs">{ALL.map(([k, l]) => <span key={k} className={`tab ${sel.includes(k) ? "on" : ""}`} onClick={() => toggle(k)}>{l}</span>)}
         <span style={{ flex: 1 }} />{[30, 60, 120, 240].map((d) => <span key={d} className={`tab ${days === d ? "on" : ""}`} onClick={() => setDays(d)}>{d}d</span>)}</div>
       {loading && !data && <p className="sub">Loading…</p>}
-      <div className="grid">{charts.map(({ k, m, o }) => <div className="card" key={k}><h3>{m.label} {m.unit && <span className="note">({m.unit})</span>}</h3><Chart option={o} height={220} /></div>)}</div>
+      <div className="grid">{charts.map(({ k, m, o }) => <div className="card" key={k}><h3>{m.label} {m.unit && <span className="note">({m.unit})</span>}{METRIC_INFO[k] && <Info id={METRIC_INFO[k]} />}{m.change_points.length > 0 && <Info id="level_shift" />}</h3><Chart option={o} height={220} /></div>)}</div>
     </>
   );
 }

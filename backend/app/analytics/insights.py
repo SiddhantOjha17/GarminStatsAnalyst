@@ -9,6 +9,7 @@ from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
 from . import anomalies, baselines, data, hrv, load, patterns
+from . import constants as C
 from .baselines import METRICS
 from .types import Insight
 
@@ -74,8 +75,8 @@ def baseline_insights(df: pd.DataFrame) -> list[Insight]:
         if s["direction"] is None or s["stale_days"] > 3 or s["z7"] is None:
             continue
         z7 = s["z7"]
-        bad = (s["direction"] == "up_bad" and z7 >= 1.5) or (s["direction"] == "down_bad" and z7 <= -1.5)
-        good = (s["direction"] == "up_bad" and z7 <= -1.5) or (s["direction"] == "down_bad" and z7 >= 1.5)
+        bad = (s["direction"] == "up_bad" and z7 >= C.Z_SUSTAINED) or (s["direction"] == "down_bad" and z7 <= -C.Z_SUSTAINED)
+        good = (s["direction"] == "up_bad" and z7 <= -C.Z_SUSTAINED) or (s["direction"] == "down_bad" and z7 >= C.Z_SUSTAINED)
         if m == "vo2max" or not (bad or good):
             continue
         direction = "above" if z7 > 0 else "below"
@@ -110,35 +111,35 @@ def load_insights(df: pd.DataFrame) -> list[Insight]:
     if not ls:
         return out
     a = ls["acwr"]
-    if a >= 1.5:
+    if a >= C.ACWR_SPIKE:
         out.append(Insight("load", "acwr", f"Training load spike (acute:chronic = {a})",
                            "Your last week is much heavier than your 4-week norm. Ratios ≥1.5 are associated with higher "
                            "injury/illness risk in athlete cohorts. Consider an easier few days.",
                            severity="alert", confidence="descriptive", effect=a, evidence=ls,
                            caveats=["Load units come from Garmin or are estimated from heart rate; accuracy varies by activity."]))
-    elif a >= 1.3:
+    elif a >= C.ACWR_HIGH:
         out.append(Insight("load", "acwr", f"Load is ramping quickly (acute:chronic = {a})",
                            "Above the 0.8–1.3 range typically considered sustainable. Fine for a short build, "
                            "but avoid stacking more hard days.", severity="watch", confidence="descriptive",
                            effect=a, evidence=ls))
-    elif a < 0.8:
+    elif a < C.ACWR_LOW:
         out.append(Insight("load", "acwr", f"Load is below your recent norm (acute:chronic = {a})",
                            "Training load has dropped versus the last 4 weeks, so fitness may drift down if sustained "
                            "(fine if this is a planned recovery/taper).", severity="info", confidence="descriptive",
                            effect=a, evidence=ls))
     r = ls.get("ramp_pct_last_full_week")
-    if r is not None and r > 15:
+    if r is not None and r > C.RAMP_FLAG_PCT:
         out.append(Insight("load", "ramp", f"Weekly load rose {r:.0f}% vs your 4-week average",
                            "Increases above ~10–15% per week are a common marker of overreaching risk.",
                            severity="watch", confidence="descriptive", effect=r, evidence=ls))
-    if ls.get("monotony") and ls["monotony"] > 2.0:
+    if ls.get("monotony") and ls["monotony"] > C.MONOTONY_HIGH:
         out.append(Insight("load", "monotony", f"Training monotony is high ({ls['monotony']})",
                            "Little day-to-day variation in load (hard/easy contrast) is linked with higher strain. "
                            "Make easy days easier and hard days harder.", severity="watch",
                            confidence="descriptive", effect=ls["monotony"], evidence=ls))
     dist = load.intensity_distribution(df)
     if dist:
-        sev = "watch" if dist["hard_pct"] + dist["moderate_pct"] > 40 else "info"
+        sev = "watch" if dist["hard_pct"] + dist["moderate_pct"] > C.MODHARD_FLAG_PCT else "info"
         out.append(Insight("load", "intensity_distribution",
                            f"Last 28 days: {dist['easy_pct']:.0f}% easy / {dist['moderate_pct']:.0f}% moderate / {dist['hard_pct']:.0f}% hard",
                            f"Based on {dist['total_min']} min of activity. Endurance athletes generally do best with ~75–80% of time at easy effort. "
@@ -185,18 +186,16 @@ def lag_insights(df: pd.DataFrame) -> tuple[list[Insight], dict]:
         sd_effect = r.slope * r.driver_sd
         direction = "higher" if r.rho > 0 else "lower"
         when = LAG_WORDS[r.lag]
-        txt = (f"When {label(r.driver)} is higher ({when}), {label(r.outcome)} tends to be {direction}. "
-               f"About {sd_effect:+.1f}{unit(r.outcome)} {label(r.outcome)} per +1 SD "
-               f"({r.driver_sd:.1f}{unit(r.driver)}) of {label(r.driver)}. "
-               f"Spearman ρ={r.rho:+.2f} (95% CI {r.ci[0]:+.2f}…{r.ci[1]:+.2f}), FDR-adjusted p={r.q:.3g}, "
-               f"{r.n} paired days.")
+        txt = (f"When {label(r.driver)} is higher ({when}), {label(r.outcome)} tends to be {direction}: "
+               f"about {sd_effect:+.1f}{unit(r.outcome)} per +1 SD ({r.driver_sd:.1f}{unit(r.driver)}) of {label(r.driver)}.")
         out.append(Insight(
             "lag_correlation", f"{r.driver}->{r.outcome}", f"{label(r.driver)} ↔ {label(r.outcome)} ({when})",
             txt, severity="info", confidence=patterns.confidence_label(r), n=r.n, effect=round(r.rho, 3),
             ci=(round(r.ci[0], 3), round(r.ci[1], 3)), window=_window(df),
             evidence={"driver": r.driver, "outcome": r.outcome, "lag": r.lag, "rho": r.rho, "q": r.q,
                       "p_raw": r.p, "n": r.n, "n_eff": r.n_eff, "slope": r.slope, "driver_sd": r.driver_sd,
-                      "effect_per_sd": sd_effect, "tests_run": n_tests},
+                      "effect_per_sd": sd_effect, "tests_run": n_tests,
+                      "ci": [r.ci[0], r.ci[1]], "effect_unit": unit(r.outcome).strip()},
             caveats=([f"Partly built in: {COUPLED[(r.driver, r.outcome)]}, so this link is partly by design."]
                      if (r.driver, r.outcome) in COUPLED else [])
                     + [N1_CAVEAT, f"Corrected for {n_tests} simultaneous tests, trends and weekday effects removed."],
@@ -221,7 +220,7 @@ def weekday_insights(df: pd.DataFrame) -> list[Insight]:
 def change_point_insights(df: pd.DataFrame) -> list[Insight]:
     out = []
     for m in ("rhr", "hrv_overnight_avg", "sleep_h", "vo2max", "stress_avg"):
-        if m not in df or df[m].notna().sum() < 60:
+        if m not in df or df[m].notna().sum() < C.CHANGE_MIN_OBS:
             continue
         for cp in patterns.change_points(df[m])[-2:]:
             up = cp["after"] > cp["before"]
@@ -251,7 +250,7 @@ def illness_insight(df: pd.DataFrame) -> list[Insight]:
                     caveats=["Not a diagnosis. If you have symptoms, fever or chest pain, seek medical advice."])]
 
 
-def period_trends(df: pd.DataFrame, days: int = 28) -> list[Insight]:
+def period_trends(df: pd.DataFrame, days: int = C.TREND_DAYS) -> list[Insight]:
     """Last `days` vs the previous `days`: Mann-Whitney U, BH-corrected across metrics."""
     cand, rows = ["rhr", "hrv_overnight_avg", "sleep_h", "sleep_score", "stress_avg", "steps", "vo2max", "body_battery_high"], []
     for m in cand:
@@ -269,7 +268,7 @@ def period_trends(df: pd.DataFrame, days: int = 28) -> list[Insight]:
     q = multipletests([r[5] for r in rows], method="fdr_bh")[1]
     out = []
     for (m, diff, cm, pm, es, p, n), qv in zip(rows, q):
-        if qv < 0.05 and abs(es) >= 0.4:
+        if qv < C.FDR_ALPHA and abs(es) >= C.TREND_MIN_EFFECT:
             up = diff > 0
             d = METRICS[m][2]
             good = d is not None and ((d == "up_bad" and not up) or (d == "down_bad" and up))

@@ -10,9 +10,10 @@ import pandas as pd
 from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
+from . import constants as C
 from .baselines import MAD_TO_SD, METRICS
 
-MIN_PAIRS = 30
+MIN_PAIRS = C.MIN_PAIRS
 
 
 # ---------- preprocessing ----------
@@ -79,7 +80,7 @@ def lag_test(df: pd.DataFrame, driver: str, outcome: str, lag: int, detrend: boo
 
 
 def lagged_relationships(df: pd.DataFrame, drivers: list[str], outcomes: list[str],
-                         lags=(0, 1, 2, 3), alpha: float = 0.05, skip=frozenset()) -> tuple[list[LagResult], int]:
+                         lags=C.LAGS, alpha: float = C.FDR_ALPHA, skip=frozenset()) -> tuple[list[LagResult], int]:
     """Test every driver x outcome x lag, control the FDR (Benjamini-Hochberg) over *all* tests,
     return (significant results sorted by strength, number of tests run)."""
     res: list[LagResult] = []
@@ -96,7 +97,7 @@ def lagged_relationships(df: pd.DataFrame, drivers: list[str], outcomes: list[st
     q = multipletests([r.p for r in res], alpha=alpha, method="fdr_bh")[1]
     for r, qv in zip(res, q):
         r.q = float(qv)
-    sig = [r for r in res if r.q < alpha and abs(r.rho) >= 0.15]
+    sig = [r for r in res if r.q < alpha and abs(r.rho) >= C.MIN_ABS_RHO]
     sig.sort(key=lambda r: (r.q, -abs(r.rho)))
     # for one driver/outcome pair keep the strongest lag only (adjacent lags are near-duplicates)
     seen, keep = set(), []
@@ -109,21 +110,21 @@ def lagged_relationships(df: pd.DataFrame, drivers: list[str], outcomes: list[st
 
 
 def confidence_label(r: LagResult) -> str:
-    if r.q < 0.01 and abs(r.rho) >= 0.3 and r.n_eff >= 60:
+    if r.q < C.STRONG_Q and abs(r.rho) >= C.STRONG_RHO and r.n_eff >= C.STRONG_NEFF:
         return "strong"
     return "suggestive"
 
 
 # ---------- weekday effects ----------
-def weekday_effects(df: pd.DataFrame, metrics: list[str], alpha: float = 0.05) -> list[dict]:
+def weekday_effects(df: pd.DataFrame, metrics: list[str], alpha: float = C.FDR_ALPHA) -> list[dict]:
     names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     out, pvals = [], []
     for m in metrics:
-        if m not in df or df[m].notna().sum() < 8 * 7:
+        if m not in df or df[m].notna().sum() < C.WEEKDAY_MIN_OBS:
             continue
         r = residualize(df[m], weekday=False).dropna()
         groups = [r[r.index.day_of_week == d].to_numpy() for d in range(7)]
-        if any(len(g) < 6 for g in groups):
+        if any(len(g) < C.WEEKDAY_MIN_PER_DAY for g in groups):
             continue
         h, p = stats.kruskal(*groups)
         days = []
@@ -144,7 +145,7 @@ def weekday_effects(df: pd.DataFrame, metrics: list[str], alpha: float = 0.05) -
 
 
 # ---------- change points ----------
-def change_points(s: pd.Series, min_size: int = 14, min_shift_sd: float = 1.0,
+def change_points(s: pd.Series, min_size: int = C.CHANGE_MIN_DAYS, min_shift_sd: float = C.CHANGE_MIN_SHIFT_SD,
                   pen_mult: float = 3.0) -> list[dict]:
     """Sustained level shifts (PELT on the standardized series). Requires >= min_size days on each
     side and a shift of >= min_shift_sd robust SDs, so day-to-day noise and short blips are ignored."""
@@ -190,4 +191,4 @@ def lag_grid(df: pd.DataFrame, drivers: list[str], outcomes: list[str], lags=(0,
         return []
     q = multipletests([r.p for r in res], method="fdr_bh")[1]
     return [{"driver": r.driver, "outcome": r.outcome, "lag": r.lag, "rho": round(r.rho, 3), "q": float(qv),
-             "n": r.n, "significant": bool(qv < 0.05 and abs(r.rho) >= 0.15)} for r, qv in zip(res, q)]
+             "n": r.n, "significant": bool(qv < C.FDR_ALPHA and abs(r.rho) >= C.MIN_ABS_RHO)} for r, qv in zip(res, q)]

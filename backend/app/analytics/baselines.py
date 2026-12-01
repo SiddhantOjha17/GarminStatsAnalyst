@@ -8,6 +8,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from . import constants as C
+
 MAD_TO_SD = 1.4826
 
 # metric -> (label, unit, direction where "up" is worse? None = neutral, decimals)
@@ -26,7 +28,7 @@ METRICS = {
 }
 
 
-def rolling_baseline(s: pd.Series, window: int = 60, min_periods: int = 14) -> tuple[pd.Series, pd.Series]:
+def rolling_baseline(s: pd.Series, window: int = C.BASELINE_DAYS, min_periods: int = C.BASELINE_MIN_DAYS) -> tuple[pd.Series, pd.Series]:
     """Median and robust SD (IQR / 1.349) of the previous `window` days. IQR rather than a rolling MAD because a
     median-of-deviations needs a *second* warm-up period, wasting a lot of a short history."""
     past = s.shift(1)
@@ -38,7 +40,7 @@ def rolling_baseline(s: pd.Series, window: int = 60, min_periods: int = 14) -> t
     return med, sd.clip(lower=floor)
 
 
-def robust_z(s: pd.Series, window: int = 60, min_periods: int = 14) -> pd.Series:
+def robust_z(s: pd.Series, window: int = C.BASELINE_DAYS, min_periods: int = C.BASELINE_MIN_DAYS) -> pd.Series:
     med, sd = rolling_baseline(s, window, min_periods)
     return (s - med) / sd
 
@@ -65,7 +67,7 @@ def baseline_summary(df: pd.DataFrame) -> dict[str, dict]:
         last_idx = s.last_valid_index()
         if last_idx is None:
             continue
-        z7 = z.tail(7).mean()
+        z7 = z.tail(C.RECENT_DAYS).mean()
         out[col] = {
             "label": label, "unit": unit, "direction": direction, "decimals": dec,
             "last_date": last_idx.strftime("%Y-%m-%d"),
@@ -75,7 +77,7 @@ def baseline_summary(df: pd.DataFrame) -> dict[str, dict]:
             "spread": _f(sd.loc[last_idx]),
             "z": _f(z.loc[last_idx]),
             "z7": _f(z7),
-            "mean7": _f(s.tail(7).mean()),
+            "mean7": _f(s.tail(C.RECENT_DAYS).mean()),
             "n_obs": int(s.notna().sum()),
         }
     return out

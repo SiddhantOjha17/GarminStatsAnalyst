@@ -8,7 +8,7 @@ from .baselines import robust_z
 
 # metric -> direction that signals strain (+1 up, -1 down)
 SIGNALS = {"rhr": +1, "hrv_overnight_avg": -1, "skin_temp_dev": +1, "resp_avg": +1, "spo2_avg": -1}
-Z_FLAG = 1.5
+from .constants import ILLNESS_Z_FLAG as Z_FLAG
 
 
 def signature_frame(df: pd.DataFrame) -> pd.DataFrame:

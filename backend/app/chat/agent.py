@@ -11,11 +11,13 @@ import anthropic
 from ..analytics import baselines, data, hrv
 from ..config import settings
 from ..coach import rules
+from .. import glossary
+from . import usage as U
 from .tools import TOOL_DEFS, ToolError, _clean, run_tool
 
 MAX_TURNS = 8
 
-SYSTEM_STABLE = """You are a careful, evidence-based training and recovery coach inside a private, local dashboard that analyses the user's Garmin Cirqa data (a wrist band: heart rate, HRV, sleep, stress, Body Battery, SpO2, skin temperature, steps; no GPS, no screen).
+SYSTEM_STABLE = """You are a careful, evidence-based training and recovery coach inside a private, local dashboard that analyses the user's Garmin data from a wrist device (a band or watch: heart rate, HRV, sleep, stress, Body Battery, SpO2, skin temperature and steps, depending on what the device supports).
 
 How to work:
 - Every number you state must come from a tool result in this conversation or the snapshot below. If you need data, call a tool. Never invent, estimate from memory, or do arithmetic on raw rows when a tool can compute it.
@@ -25,6 +27,11 @@ How to work:
 - Safety: you are not a doctor. For symptoms like chest pain, fainting, persistent very high/low resting HR, or suspected illness/injury, advise seeing a clinician. Wrist optical HR is unreliable for strength training and intervals; Garmin's load/readiness numbers are estimates.
 - Only call add_journal_entry when the user explicitly asks to log something.
 - Be concise and plain-spoken: lead with the answer, then the evidence. Use short lists or small tables only when they help."""
+
+
+def system_stable() -> str:
+    """Stable (cacheable) system text: coaching rules + the app's own definitions, so the AI explains terms the way the UI does."""
+    return SYSTEM_STABLE + "\n\n" + glossary.prompt_block()
 
 
 def snapshot(conn: sqlite3.Connection) -> str:
@@ -69,13 +76,19 @@ def chat_stream(conn: sqlite3.Connection, history: list[dict], user_message: str
         return
 
     system = [
-        {"type": "text", "text": SYSTEM_STABLE, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": system_stable(), "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": snapshot(conn)},   # volatile: after the cache breakpoint
     ]
     messages = [*history, {"role": "user", "content": user_message}]
     final_text: list[str] = []
+    total = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost_usd": 0.0}
 
     for _ in range(MAX_TURNS):
+        try:
+            U.check_budget(conn)
+        except U.BudgetExceeded as e:
+            yield sse("error", {"message": str(e)})
+            return
         try:
             with client.beta.messages.stream(
                 model=settings.chat_model,
@@ -105,13 +118,18 @@ def chat_stream(conn: sqlite3.Connection, history: list[dict], user_message: str
             yield sse("error", {"message": "Couldn't reach the Anthropic API. Check your connection."})
             return
 
+        u = U.record(conn, "chat", settings.chat_model, msg.usage)     # every API call is billed, tool turns included
+        for k in total:
+            total[k] += u[k]
         if msg.stop_reason == "refusal":
             yield sse("error", {"message": "The model declined to answer this request."})
             return
         if msg.stop_reason == "max_tokens":
             yield sse("text", {"delta": "\n\n*(response was cut off)*"})
         if msg.stop_reason != "tool_use":
-            yield sse("done", {"text": "".join(final_text), "usage": _usage(msg)})
+            yield sse("done", {"text": "".join(final_text), "usage": {**total, "cost_usd": round(total["cost_usd"], 5),
+                                                                   "spent_today": round(U.spent_today(conn), 4),
+                                                                   "budget": settings.llm_daily_budget_usd}})
             return
 
         # Execute every tool_use block; return all results in ONE user message.
@@ -135,9 +153,3 @@ def chat_stream(conn: sqlite3.Connection, history: list[dict], user_message: str
             final_text.append("\n\n")  # separate text before/after tool calls
 
     yield sse("error", {"message": "Stopped after too many tool calls."})
-
-
-def _usage(msg) -> dict:
-    u = msg.usage
-    return {"input": u.input_tokens, "output": u.output_tokens,
-            "cache_read": getattr(u, "cache_read_input_tokens", 0), "cache_write": getattr(u, "cache_creation_input_tokens", 0)}

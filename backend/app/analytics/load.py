@@ -6,9 +6,11 @@ import json
 import numpy as np
 import pandas as pd
 
-MIN_ACTIVE_DAYS_28 = 6      # load ratios need regular training behind them, otherwise they're noise
-MIN_BASE_ACTIVE_MIN = 60    # avg active minutes/week in the baseline weeks for a ramp-% to be meaningful
-EASY_FRAC, HARD_FRAC = 0.78, 0.88  # fraction of max HR separating easy / moderate / hard
+from . import constants as C
+
+MIN_ACTIVE_DAYS_28 = C.MIN_ACTIVE_DAYS_28      # load ratios need regular training behind them, otherwise they're noise
+MIN_BASE_ACTIVE_MIN = C.MIN_BASE_ACTIVE_MIN    # avg active minutes/week in the baseline weeks for a ramp-% to be meaningful
+EASY_FRAC, HARD_FRAC = C.EASY_FRAC, C.HARD_FRAC  # fraction of max HR separating easy / moderate / hard
 
 
 def estimate_max_hr(acts: pd.DataFrame, profile: dict) -> float | None:
@@ -81,10 +83,10 @@ def attach_load(df: pd.DataFrame, acts: pd.DataFrame, profile: dict) -> pd.DataF
 def acwr(daily_load: pd.Series) -> pd.DataFrame:
     """EWMA acute (7d) : chronic (28d) workload ratio. Only trusted after 28 days of history."""
     x = daily_load.fillna(0.0)
-    acute = x.ewm(alpha=2 / (7 + 1), adjust=False).mean()
-    chronic = x.ewm(alpha=2 / (28 + 1), adjust=False).mean()
+    acute = x.ewm(alpha=2 / (C.ACUTE_DAYS + 1), adjust=False).mean()
+    chronic = x.ewm(alpha=2 / (C.CHRONIC_DAYS + 1), adjust=False).mean()
     ratio = (acute / chronic.replace(0, np.nan))
-    ratio.iloc[:28] = np.nan
+    ratio.iloc[:C.CHRONIC_DAYS] = np.nan
     return pd.DataFrame({"acute": acute, "chronic": chronic, "acwr": ratio})
 
 
@@ -108,13 +110,13 @@ def monotony_strain(daily_load: pd.Series) -> dict | None:
             "week_load": round(float(last7.sum()), 1)}
 
 
-def intensity_distribution(df: pd.DataFrame, days: int = 28) -> dict | None:
+def intensity_distribution(df: pd.DataFrame, days: int = C.CHRONIC_DAYS) -> dict | None:
     t = df.tail(days)
     if int((t["n_activities"] > 0).sum()) < MIN_ACTIVE_DAYS_28:
         return None
     easy, mod, hard = (t[c].sum(min_count=1) for c in ("easy_min", "mod_min", "hard_min"))
     tot = np.nansum([easy, mod, hard])
-    if not tot or tot < 60:
+    if not tot or tot < C.INTENSITY_MIN_MINUTES:
         return None
     return {"easy_pct": round(100 * float(np.nan_to_num(easy)) / tot, 1),
             "moderate_pct": round(100 * float(np.nan_to_num(mod)) / tot, 1),
@@ -125,7 +127,7 @@ def intensity_distribution(df: pd.DataFrame, days: int = 28) -> dict | None:
 def load_status(df: pd.DataFrame) -> dict | None:
     if "load" not in df or df["load"].notna().sum() < 28:
         return None
-    if int((df["n_activities"].tail(28) > 0).sum()) < MIN_ACTIVE_DAYS_28:
+    if int((df["n_activities"].tail(C.CHRONIC_DAYS) > 0).sum()) < MIN_ACTIVE_DAYS_28:
         return None
     r = acwr(df["load"])
     last = r.iloc[-1]

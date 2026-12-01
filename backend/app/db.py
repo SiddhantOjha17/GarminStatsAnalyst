@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS chat_sessions(
 CREATE TABLE IF NOT EXISTS chat_messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, role TEXT, content TEXT, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS llm_usage(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, day TEXT, purpose TEXT, model TEXT,
+  input_tokens INTEGER, output_tokens INTEGER, cache_read INTEGER, cache_write INTEGER, cost_usd REAL
+);
+CREATE TABLE IF NOT EXISTS llm_reviews(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, week TEXT, digest_hash TEXT, model TEXT, text TEXT, cost_usd REAL
+);
 CREATE TABLE IF NOT EXISTS dismissed_insights(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sync_state(
   key TEXT PRIMARY KEY, value TEXT
@@ -55,7 +62,15 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Tiny additive migrations for databases created by earlier versions."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}
+    if "cost_usd" not in cols:
+        conn.execute("ALTER TABLE chat_messages ADD COLUMN cost_usd REAL")
 
 
 @contextmanager
@@ -103,3 +118,21 @@ def clear_daily(conn: sqlite3.Connection, date: str, cols) -> None:
     cols = [c for c in cols if c in DAILY_COLS]
     if cols:
         conn.execute(f"UPDATE daily SET {', '.join(c + '=NULL' for c in cols)} WHERE date=?", (date,))
+
+
+def mark_demo(conn: sqlite3.Connection) -> None:
+    conn.execute("INSERT OR REPLACE INTO sync_state VALUES ('demo', '1')")
+
+
+def clear_demo(conn: sqlite3.Connection) -> bool:
+    """If the database holds synthetic demo data, remove it (and everything derived from it) so a real import or sync
+    starts clean. Real data would otherwise blend with the fake history. Returns True if anything was removed."""
+    flagged = conn.execute("SELECT 1 FROM sync_state WHERE key='demo'").fetchone()
+    synthetic = conn.execute("SELECT 1 FROM activities WHERE source='synthetic' LIMIT 1").fetchone()
+    if not (flagged or synthetic):
+        return False
+    for t in ("daily", "activities", "journal", "raw_payloads", "dismissed_insights", "llm_reviews"):
+        conn.execute(f"DELETE FROM {t}")
+    conn.execute("DELETE FROM sync_state WHERE key IN ('demo', 'last_synced', 'last_sync_errors')")
+    conn.commit()
+    return True

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, post } from "../api";
+import Info from "./Info";
 
 type Sync = { state: "idle" | "running" | "done" | "error" | "auth_required"; message: string; result?: any };
 
@@ -55,7 +56,7 @@ export default function SyncButton({ onDone }: { onDone: () => void }) {
           : sync.state === "error" ? <span className="err">{sync.message}</span>
           : sync.state === "done" ? `Updated: ${sync.result?.days ?? 0} days, ${sync.result?.activities ?? 0} activities${sync.result?.errors ? `, ${sync.result.errors} endpoint errors` : ""}`
           : info?.garmin_logged_in === false ? "Not logged in to Garmin yet (see Data & sync)"
-          : info?.last_synced ? `Last sync: ${info.last_synced}` : "Never synced"}
+          : info?.last_synced ? `Last sync: ${info.last_synced}` : "Never synced"}{" "}<Info id="live_sync" />
       </div>
     </div>
   );

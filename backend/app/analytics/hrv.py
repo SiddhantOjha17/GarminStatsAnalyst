@@ -8,16 +8,18 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from . import constants as C
 
-def hrv_status(df: pd.DataFrame, band_sd: float = 0.75) -> dict | None:
-    if "hrv_overnight_avg" not in df or df["hrv_overnight_avg"].notna().sum() < 21:
+
+def hrv_status(df: pd.DataFrame, band_sd: float = C.HRV_BAND_SD) -> dict | None:
+    if "hrv_overnight_avg" not in df or df["hrv_overnight_avg"].notna().sum() < C.HRV_MIN_BASELINE_NIGHTS:
         return None
     ln = np.log(df["hrv_overnight_avg"].where(df["hrv_overnight_avg"] > 0))
-    recent = ln.tail(7)
-    if recent.notna().sum() < 4:
+    recent = ln.tail(C.HRV_RECENT_NIGHTS)
+    if recent.notna().sum() < C.HRV_MIN_RECENT_NIGHTS:
         return {"status": "insufficient", "reason": "fewer than 4 HRV readings in the last 7 days"}
-    base = ln.iloc[:-7].tail(60).dropna()
-    if len(base) < 21:
+    base = ln.iloc[:-C.HRV_RECENT_NIGHTS].tail(C.HRV_BASELINE_NIGHTS).dropna()
+    if len(base) < C.HRV_MIN_BASELINE_NIGHTS:
         return {"status": "insufficient", "reason": "fewer than 21 baseline nights"}
     mu, sd = base.mean(), base.std(ddof=1)
     lo, hi = mu - band_sd * sd, mu + band_sd * sd

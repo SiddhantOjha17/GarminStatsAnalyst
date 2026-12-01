@@ -171,6 +171,14 @@ def is_partial_day(r: dict) -> bool:
 
 
 def uds_export_to_daily(r: dict) -> dict:
+    """Daily summary from an export record. Newer exports nest Body Battery / stress; older ones use flat keys like the
+    Connect API, so start from the flat reading and let the nested one override where present."""
+    out = {k: v for k, v in stats_to_daily(r).items() if v is not None}
+    out.update({k: v for k, v in _uds_nested(r).items() if v is not None})
+    return out
+
+
+def _uds_nested(r: dict) -> dict:
     bb = {x.get("bodyBatteryStatType"): x.get("statsValue") for x in (dig(r, "bodyBattery", "bodyBatteryStatList") or [])}
     stress = next((a for a in (dig(r, "allDayStress", "aggregatorList") or []) if a.get("type") == "TOTAL"), {})
     return {
@@ -187,6 +195,15 @@ def uds_export_to_daily(r: dict) -> dict:
 
 
 def sleep_export_to_daily(r: dict, offset_s: int | None) -> dict:
+    """Export sleep record -> daily fields. Flat/API-shaped keys (e.g. avgOvernightHrv) are a fallback; the daily summary
+    stays the authority for resting HR."""
+    out = {k: v for k, v in sleep_to_daily(r).items() if v is not None}
+    out.pop("rhr", None)
+    out.update({k: v for k, v in _sleep_export(r, offset_s).items() if v is not None})
+    return out
+
+
+def _sleep_export(r: dict, offset_s: int | None) -> dict:
     deep, light, rem = (num(r.get(k)) for k in ("deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds"))
     return {
         "sleep_total_s": _sum([deep, light, rem]), "deep_s": deep, "light_s": light, "rem_s": rem,
@@ -229,3 +246,46 @@ def activity_from_autodetect(a: dict) -> tuple[str, dict] | None:
         "duration_s": num(a.get("duration")), "distance_m": num(a.get("distance")),
         "avg_hr": num(a.get("averageHR")), "calories": num(a.get("calories")), "source": "garmin_export_autodetect",
     }
+
+
+def detect_summary_units(rows: list[dict]) -> dict:
+    """Decide once per file whether durations are milliseconds and distances centimetres, by physical plausibility:
+    a typical activity is minutes (so seconds-as-ms would read as hours), and nobody averages > 25 m/s (90 km/h)."""
+    import statistics
+
+    durs = [d for d in (num(r.get("duration")) for r in rows) if d]
+    ms = bool(durs) and statistics.median(durs) > 100_000
+    speeds = []
+    for r in rows:
+        d, dist = num(r.get("duration")), num(r.get("distance"))
+        if d and dist:
+            speeds.append(dist / ((d / 1000.0) if ms else d))
+    cm = len(speeds) >= 3 and statistics.median(speeds) > 25
+    return {"duration_ms": ms, "distance_cm": cm}
+
+
+def summarized_activity_from_export(a: dict, units: dict | None = None) -> tuple[str, dict]:
+    """summarizedActivities.json rows: keys differ from the Connect API (avgHr/maxHr, epoch-ms start, activityType as a
+    string) and durations/distances are not in seconds/metres in every export. Units are inferred, not trusted:
+    `units` (from detect_summary_units over the whole file) wins; a lone record falls back to per-record plausibility."""
+    b = dict(a)
+    b.setdefault("averageHR", a.get("avgHr"))
+    b.setdefault("maxHR", a.get("maxHr"))
+    st = a.get("startTimeLocal")
+    if isinstance(st, (int, float)):
+        b["startTimeLocal"] = ms_to_iso(st)
+    aid, vals = activity_from_connect(b)
+    dur, dist = vals.get("duration_s"), vals.get("distance_m")
+    ms = units["duration_ms"] if units is not None else (dur is not None and dur > 60 * 60 * 48)
+    if ms and dur is not None:
+        vals["duration_s"] = dur = dur / 1000.0
+    if dist is not None:
+        cm = units["distance_cm"] if units is not None and units.get("distance_cm") is not None else None
+        if units is None or not cm:
+            cm = bool(dur) and dist / dur > 25 if dur else dist > 1_000_000
+        if cm:
+            vals["distance_m"] = dist / 100.0
+    if isinstance(vals.get("type"), dict):
+        vals["type"] = vals["type"].get("typeKey")
+    vals["source"] = "garmin_export"
+    return aid, vals

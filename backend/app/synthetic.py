@@ -90,10 +90,12 @@ def make_activities(days: int = 240, seed: int = 11, end: date | None = None) ->
 
 
 def load_demo(conn) -> None:
+    from . import db as db_mod
     from .db import upsert_activity, upsert_daily
 
     for r in make_daily().to_dict("records"):
         upsert_daily(conn, r.pop("date"), r)
     for r in make_activities().to_dict("records"):
         upsert_activity(conn, r.pop("id"), {k: (None if pd.isna(v) else v) for k, v in r.items()})
+    db_mod.mark_demo(conn)
     conn.commit()

@@ -61,3 +61,33 @@ def test_chat_without_key_reports_error(client, monkeypatch):
     client.post("/api/demo")
     r = client.post("/api/chat", json={"message": "hi"})
     assert "ANTHROPIC_API_KEY" in r.text and "event: error" in r.text
+
+
+def test_injury_and_training_days_change_the_rule_based_advice(client):
+    client.post("/api/demo")
+    base = client.get("/api/recommendations").json()
+    titles = {r["title"] for r in base["recommendations"]}
+    assert not any("injury" in t.lower() for t in titles) and not any("training days" in t for t in titles)
+
+    client.put("/api/profile", json={"goals": ["running"], "race_date": "2027-03-01", "weekly_days_available": 4, "injuries": "left knee, patellar tendon"})
+    rec = client.get("/api/recommendations").json()
+    byt = {r["title"]: r for r in rec["recommendations"]}
+    assert "Protect your injury" in byt and "left knee" in byt["Protect your injury"]["detail"] and byt["Protect your injury"]["category"] == "safety"
+    week = next(r for r in rec["recommendations"] if r["category"] == "week")
+    assert "4 training days" in week["detail"] and "no hard sessions" in week["detail"]       # injured: no hard sessions suggested
+    # nothing in the advice still pushes hard efforts while injured
+    text = " ".join(r["detail"] for r in rec["recommendations"]).lower()
+    assert "quality/hard work" not in text and "add one quality session" not in text
+
+    client.put("/api/profile", json={"goals": ["running"], "weekly_days_available": 5})
+    healthy = next(r for r in client.get("/api/recommendations").json()["recommendations"] if r["category"] == "week")
+    assert "2 hard/quality sessions" in healthy["detail"] and "2 rest days" in healthy["detail"]
+
+
+def test_week_template_edge_cases():
+    from app.coach.rules import week_template
+    assert "1 hard/quality session" in week_template(3, "build", False)
+    assert "no hard sessions" in week_template(6, "base", False)
+    assert "very easy recovery day" in week_template(7, "build", False)
+    assert "no hard sessions" in week_template(5, "peak", True)
+    assert "1 training day a week" in week_template(1, None, False)

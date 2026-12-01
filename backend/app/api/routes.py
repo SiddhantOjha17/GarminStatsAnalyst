@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import uuid
+from pathlib import Path
 import threading
 from datetime import date, datetime
 
@@ -12,16 +14,19 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .. import db, synthetic
+from ..analytics import constants as C
 from ..analytics import anomalies, baselines, data, hrv, insights as ins_mod, load, patterns
 from ..analytics.baselines import METRICS
-from ..chat import agent
+from ..chat import agent, review as review_mod, usage as llm_usage
 from ..coach import rules
+from ..glossary import get_glossary
 from ..config import ROOT, settings
 from ..ingest import export_import, garmin_sync
 from ..chat.tools import _clean
 
 router = APIRouter(prefix="/api")
 SYNC = {"state": "idle", "message": "", "started": None, "result": None}
+IMPORT = {"state": "idle", "message": "", "stage": "", "done": 0, "total": 0, "result": None}
 _lock = threading.Lock()
 
 
@@ -45,7 +50,7 @@ def status():
         demo = c.execute("SELECT COUNT(*) FROM activities WHERE source='synthetic'").fetchone()[0] > 0
         return {"days": n["n"], "first": n["a"], "last": n["b"], "last_synced": ls["value"] if ls else None,
                 "demo": demo, "chat_configured": bool(settings.anthropic_api_key),
-                "garmin_logged_in": garmin_sync.TOKEN_DIR.exists(), "sync": SYNC}
+                "garmin_logged_in": garmin_sync.has_tokens(), "sync": SYNC, "import": IMPORT}
 
 
 @router.get("/summary")
@@ -111,6 +116,8 @@ def training(weeks: int = 12):
         return _clean({
             "weekly": wk.to_dict("records"), "status": status,
             "enough_activity": status is not None,
+            "thresholds": {"acwr_low": C.ACWR_LOW, "acwr_high": C.ACWR_HIGH, "acwr_spike": C.ACWR_SPIKE, "monotony_high": C.MONOTONY_HIGH,
+                           "min_active_days": C.MIN_ACTIVE_DAYS_28, "window_days": C.CHRONIC_DAYS},
             "intensity": load.intensity_distribution(df),
             "acwr": None if ac is None else {"dates": [d.strftime("%Y-%m-%d") for d in ac.index],
                                              "acwr": ac["acwr"].tolist(), "acute": ac["acute"].tolist(),
@@ -226,26 +233,61 @@ def _run_sync(days):
 @router.post("/sync")
 def start_sync(days: int | None = None):
     with _lock:
-        if SYNC["state"] == "running":
-            raise HTTPException(409, "A sync is already running")
+        if SYNC["state"] == "running" or IMPORT["state"] == "running":
+            raise HTTPException(409, "A sync or import is already running")
         # flip state before returning so the UI never polls a stale "idle"/"done"
         SYNC.update(state="running", message="Starting…", started=datetime.now().isoformat(), result=None)
     threading.Thread(target=_run_sync, args=(days,), daemon=True).start()
     return {"started": True}
 
 
+def _run_import(paths: list[Path]):
+    """Background job: import one or more export zips in order, reporting progress, then delete the uploaded copies."""
+    def cb(stage, done, total):
+        IMPORT.update(stage=stage, done=done, total=total)
+
+    results = []
+    try:
+        for k, p in enumerate(paths, 1):
+            IMPORT.update(message=f"Importing file {k} of {len(paths)}…" if len(paths) > 1 else "Importing…")
+            with db.session() as c:
+                results.append(export_import.import_export(c, p, progress=cb))
+        merged = results[-1]
+        merged["daily_rows"] = sum(r["daily_rows"] for r in results) if len(results) > 1 else merged["daily_rows"]
+        merged["files_imported"] = len(results)
+        IMPORT.update(state="done", message="Import finished", result=merged)
+    except export_import.ExportNotRecognized as e:
+        IMPORT.update(state="error", message=str(e), result=None)
+    except Exception as e:
+        IMPORT.update(state="error", message=f"Something went wrong while importing ({type(e).__name__}: {e}). "
+                                              "Your existing data was not removed.", result=None)
+    finally:
+        for p in paths:
+            p.unlink(missing_ok=True)      # don't leave a copy of the user's health export lying around
+
+
 @router.post("/import")
-async def import_zip(file: UploadFile = File(...)):
+async def import_zip(files: list[UploadFile] = File(...)):
+    with _lock:
+        if IMPORT["state"] == "running" or SYNC["state"] == "running":
+            raise HTTPException(409, "An import or sync is already running; wait for it to finish.")
+        IMPORT.update(state="running", message="Uploading…", stage="upload", done=0, total=0, result=None)
     up = ROOT / "data" / "uploads"
     up.mkdir(parents=True, exist_ok=True)
-    dest = up / "export.zip"
-    with dest.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
+    paths: list[Path] = []
     try:
-        with db.session() as c:
-            return export_import.import_export(c, dest)
+        for f in files:
+            dest = up / f"upload-{uuid.uuid4().hex}.zip"
+            with dest.open("wb") as out:
+                shutil.copyfileobj(f.file, out, length=1024 * 1024)
+            paths.append(dest)
     except Exception as e:
-        raise HTTPException(400, f"Could not read the export: {type(e).__name__}: {e}")
+        for p in paths:
+            p.unlink(missing_ok=True)
+        IMPORT.update(state="error", message=f"Upload failed ({type(e).__name__}).")
+        raise HTTPException(400, "Upload failed")
+    threading.Thread(target=_run_import, args=(paths,), daemon=True).start()
+    return {"started": True, "files": len(paths)}
 
 
 @router.post("/demo")
@@ -272,7 +314,7 @@ def chat_sessions():
 @router.get("/chat/sessions/{sid}")
 def chat_history(sid: int):
     with db.session() as c:
-        return [dict(r) for r in c.execute("SELECT role, content FROM chat_messages WHERE session_id=? ORDER BY id", (sid,))]
+        return [dict(r) for r in c.execute("SELECT role, content, cost_usd FROM chat_messages WHERE session_id=? ORDER BY id", (sid,))]
 
 
 @router.post("/chat")
@@ -298,8 +340,8 @@ def chat(body: ChatIn):
             for chunk in agent.chat_stream(conn, history, msg):
                 if chunk.startswith("event: done"):
                     payload = json.loads(chunk.split("data: ", 1)[1])
-                    conn.execute("INSERT INTO chat_messages(session_id, role, content, created_at) VALUES (?,?,?,?)",
-                                 (sid, "assistant", payload["text"], datetime.now().isoformat()))
+                    conn.execute("INSERT INTO chat_messages(session_id, role, content, created_at, cost_usd) VALUES (?,?,?,?,?)",
+                                 (sid, "assistant", payload["text"], datetime.now().isoformat(), payload.get("usage", {}).get("cost_usd")))
                     conn.commit()
                 yield chunk
         finally:
@@ -307,3 +349,36 @@ def chat(body: ChatIn):
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ---------- AI review + spend ----------
+@router.get("/review")
+def get_review():
+    with db.session() as c:
+        return review_mod.latest(c) or {}
+
+
+@router.post("/review")
+def make_review(force: bool = False):
+    c = db.connect()
+    try:
+        return review_mod.generate(c, force=force)
+    except llm_usage.BudgetExceeded as e:
+        raise HTTPException(429, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        c.close()
+
+
+@router.get("/usage")
+def get_usage():
+    with db.session() as c:
+        return llm_usage.summary(c)
+
+
+@router.get("/glossary")
+def glossary():
+    return get_glossary()
