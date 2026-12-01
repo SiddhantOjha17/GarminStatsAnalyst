@@ -128,3 +128,104 @@ def activity_from_connect(a: dict) -> tuple[str, dict]:
         "te_aerobic": num(a.get("aerobicTrainingEffect")), "te_anaerobic": num(a.get("anaerobicTrainingEffect")),
         "load": num(a.get("activityTrainingLoad")), "calories": num(a.get("calories")), "source": "garmin_connect",
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# Garmin *account data export* shapes (differ from the Connect API shapes above)
+# ---------------------------------------------------------------------------------------------
+# The account export only gives numeric activity-type ids and I could not verify Garmin's id->name table, so we
+# keep the raw id ("type_9") rather than present a guessed name as fact. (Live sync gives real typeKey names.)
+
+
+def _parse_dt(s) -> datetime | None:
+    if not isinstance(s, str):
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", ""))
+    except ValueError:
+        return None
+
+
+def tz_offset_seconds(uds: dict) -> int | None:
+    """Local-minus-GMT offset for a day, from the UDS record's wellness window."""
+    g, l = _parse_dt(uds.get("wellnessStartTimeGmt")), _parse_dt(uds.get("wellnessStartTimeLocal"))
+    return int((l - g).total_seconds()) if g and l else None
+
+
+def gmt_to_local_iso(s, offset_s: int | None) -> str | None:
+    t = _parse_dt(s)
+    if t is None:
+        return None
+    from datetime import timedelta
+    return (t + timedelta(seconds=offset_s or 0)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# totals that only make sense for a *complete* day
+CUMULATIVE_DAILY = ("steps", "calories_total", "calories_active", "intensity_min_mod", "intensity_min_vig",
+                    "body_battery_low", "body_battery_charged", "body_battery_drained")
+
+
+def is_partial_day(r: dict) -> bool:
+    d = num(r.get("durationInMilliseconds"))
+    return d is not None and d < 86_400_000
+
+
+def uds_export_to_daily(r: dict) -> dict:
+    bb = {x.get("bodyBatteryStatType"): x.get("statsValue") for x in (dig(r, "bodyBattery", "bodyBatteryStatList") or [])}
+    stress = next((a for a in (dig(r, "allDayStress", "aggregatorList") or []) if a.get("type") == "TOTAL"), {})
+    return {
+        "steps": num(r.get("totalSteps")), "calories_total": num(r.get("totalKilocalories")),
+        "calories_active": num(r.get("activeKilocalories")),
+        "rhr": num(first(r.get("restingHeartRate"), r.get("currentDayRestingHeartRate"))),
+        "stress_avg": _pos(stress.get("averageStressLevel")),
+        "body_battery_high": num(bb.get("HIGHEST")), "body_battery_low": num(bb.get("LOWEST")),
+        "body_battery_charged": num(dig(r, "bodyBattery", "chargedValue")),
+        "body_battery_drained": num(dig(r, "bodyBattery", "drainedValue")),
+        "intensity_min_mod": num(r.get("moderateIntensityMinutes")),
+        "intensity_min_vig": num(r.get("vigorousIntensityMinutes")),
+    }
+
+
+def sleep_export_to_daily(r: dict, offset_s: int | None) -> dict:
+    deep, light, rem = (num(r.get(k)) for k in ("deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds"))
+    return {
+        "sleep_total_s": _sum([deep, light, rem]), "deep_s": deep, "light_s": light, "rem_s": rem,
+        "awake_s": num(r.get("awakeSleepSeconds")),
+        "sleep_start": gmt_to_local_iso(r.get("sleepStartTimestampGMT"), offset_s),
+        "sleep_end": gmt_to_local_iso(r.get("sleepEndTimestampGMT"), offset_s),
+        "sleep_score": num(dig(r, "sleepScores", "overallScore")),
+        "resp_avg": num(r.get("averageRespiration")),
+    }
+
+
+def health_status_to_daily(r: dict) -> dict:
+    """healthStatusData: nightly HRV / skin-temp deviation / respiration / SpO2 with Garmin's own baselines."""
+    out: dict = {}
+    for m in r.get("metrics") or []:
+        t, v = m.get("type"), num(m.get("value"))
+        if v is None:
+            continue
+        if t == "HRV":
+            out["hrv_overnight_avg"], out["hrv_status"] = v, m.get("status")
+        elif t == "SKIN_TEMP_C":
+            out["skin_temp_dev"] = v
+        elif t == "RESPIRATION":
+            out["resp_avg"] = v
+        elif t == "SPO2" and v > 0:
+            out["spo2_avg"] = v
+    return out
+
+
+def activity_from_autodetect(a: dict) -> tuple[str, dict] | None:
+    if a.get("status") not in ("MANUALLY_ACCEPTED", "AUTO_ACCEPTED") or not a.get("acceptedActivityTypeId"):
+        return None
+    tid = a["acceptedActivityTypeId"]
+    uid = dig(a, "pendingActivityUUID", "uuid") or a.get("pendingActivityExternalId")
+    if not uid:
+        return None
+    return f"auto-{uid}", {
+        "start": a.get("startTimeLocal", "").replace(" ", "T")[:19] or None,
+        "type": f"type_{tid}", "name": None,
+        "duration_s": num(a.get("duration")), "distance_m": num(a.get("distance")),
+        "avg_hr": num(a.get("averageHR")), "calories": num(a.get("calories")), "source": "garmin_export_autodetect",
+    }

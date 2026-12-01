@@ -27,7 +27,7 @@ export default function Training() {
       <h2>Training</h2><p className="sub">Load comes from Garmin when available, otherwise estimated from heart rate (TRIMP).</p>
       <div className="grid g2">
         <div className="card"><h3>Weekly load</h3><Chart option={weekly as any} height={240} /></div>
-        <div className="card"><h3>Acute : chronic load ratio <span className="note">(green band = 0.8–1.3)</span></h3>{acwr ? <Chart option={acwr as any} height={240} /> : <p className="sub">Needs ≥4 weeks of activities.</p>}</div>
+        <div className="card"><h3>Acute : chronic load ratio <span className="note">(green band = 0.8–1.3)</span></h3>{acwr ? <Chart option={acwr as any} height={240} /> : <p className="sub">Hidden until there is enough regular training behind it (at least 6 active days in the last 28). A ratio built on a few sessions is mostly noise.</p>}</div>
       </div>
       <div className="spacer" />
       <div className="grid g2">
@@ -35,13 +35,14 @@ export default function Training() {
           {d ? <><div className="bar"><div style={{ flex: d.easy_pct, background: s3 }} /><div style={{ flex: d.moderate_pct, background: s4 }} /><div style={{ flex: d.hard_pct, background: s2 }} /></div>
             <div className="legend"><span><i className="dot" style={{ background: s3 }} />Easy {d.easy_pct}%</span><span><i className="dot" style={{ background: s4 }} />Moderate {d.moderate_pct}%</span><span><i className="dot" style={{ background: s2 }} />Hard {d.hard_pct}%</span></div>
             <p className="note">Endurance guidance: roughly 75–80% easy. Inferred from average HR, which is unreliable for strength and intervals. ({d.total_min} min analysed)</p></>
-            : <p className="sub">Not enough heart-rate-tagged activity yet.</p>}</div>
+            : <p className="sub">Hidden until there are at least 6 active days in the last 28, otherwise the split says nothing useful.</p>}</div>
         <div className="card"><h3>Load status</h3>{t.status ? <table><tbody>
           <tr><td>Acute : chronic</td><td>{t.status.acwr}</td></tr><tr><td>Last full week vs 4-wk avg</td><td>{t.status.ramp_pct_last_full_week == null ? "–" : `${t.status.ramp_pct_last_full_week > 0 ? "+" : ""}${t.status.ramp_pct_last_full_week}%`}</td></tr>
-          <tr><td>Monotony (&gt;2 = high)</td><td>{t.status.monotony ?? "–"}</td></tr><tr><td>Strain</td><td>{t.status.strain ?? "–"}</td></tr></tbody></table> : <p className="sub">Need ≥4 weeks of activities.</p>}</div>
+          <tr><td>Monotony (&gt;2 = high)</td><td>{t.status.monotony ?? "–"}</td></tr><tr><td>Strain</td><td>{t.status.strain ?? "–"}</td></tr></tbody></table> : <p className="sub">Not enough regular training yet (needs ≥6 active days in the last 28).</p>}</div>
       </div>
       <div className="spacer" />
       <div className="card"><h3>Recent activities</h3>
+        <p className="note">Types shown as <code>type_N</code> are Garmin’s numeric activity ids from your export; I couldn’t verify the id→name table, so I don’t guess names.</p>
         <table><thead><tr><th>Start</th><th>Type</th><th>Duration</th><th>Distance</th><th>Avg HR</th><th>Load</th></tr></thead><tbody>
           {t.recent_activities.map((x: any, i: number) => <tr key={i}><td>{x.start}</td><td>{x.type ?? "–"}</td><td>{x.duration_s ? `${Math.round(x.duration_s / 60)} min` : "–"}</td>
             <td>{x.distance_m ? `${fmt(x.distance_m / 1000, 1)} km` : "–"}</td><td>{fmt(x.avg_hr, 0)}</td><td>{fmt(x.load, 0)}</td></tr>)}</tbody></table></div>

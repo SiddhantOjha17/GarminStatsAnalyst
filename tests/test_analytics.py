@@ -132,3 +132,72 @@ def test_trivial_pairs_excluded_before_fdr():
     assert all(r.outcome != "sleep_score" for r in res)
     grid = patterns.lag_grid(df, ["sleep_h"], ["sleep_score", "hrv_overnight_avg"], skip=insights.TRIVIAL)
     assert all(g["outcome"] != "sleep_score" for g in grid)
+
+
+def test_load_ratios_suppressed_when_training_is_sparse():
+    """One ride after weeks of nothing must not produce an ACWR / '+600% ramp' alert."""
+    from app.analytics import load as L
+    idx = pd.date_range("2026-10-01", periods=60, freq="D")
+    df = pd.DataFrame({"load": 0.0, "n_activities": 0.0, "active_min": 0.0, "hard_min": 0.0,
+                       "easy_min": 0.0, "mod_min": 0.0, "run_km": 0.0}, index=idx)
+    df.loc[idx[-4], ["load", "n_activities", "active_min"]] = [90.0, 1.0, 97.0]
+    assert L.load_status(df) is None
+    assert L.weekly_summary(df)["load_ramp_pct"].isna().all()
+
+
+def test_all_null_columns_do_not_crash_the_pipeline(tmp_path):
+    """Real exports leave whole columns empty (no Garmin load, no SpO2). SQLite yields object dtype for them."""
+    from app.api.routes import patterns_view  # noqa: F401  (import check only)
+    c = db.connect(tmp_path / "n.db")
+    for i, d in enumerate(pd.date_range("2026-10-01", periods=50)):
+        db.upsert_daily(c, d.strftime("%Y-%m-%d"), {"rhr": 55 + (i % 5), "hrv_overnight_avg": 50 + (i % 7),
+                                                    "sleep_total_s": 24000 + 100 * (i % 9), "steps": 6000 + 50 * i})
+        if i % 4 == 0:  # activities with NO load value and no max_hr
+            db.upsert_activity(c, f"a{i}", {"start": d.strftime("%Y-%m-%dT08:00:00"), "type": "walking",
+                                            "duration_s": 2400.0, "avg_hr": 118.0})
+    c.commit()
+    df = data.load_frame(c)
+    assert df["spo2_avg"].dtype == float and df["load"].dtype == float
+    out = insights.generate(c)                       # must not raise
+    assert out["meta"]["status"] == "ok"
+    assert rules.recommendations(c)["readiness"]["state"] in ("green", "amber", "red")
+    assert patterns.lag_grid(df, ["load", "steps"], ["hrv_overnight_avg", "rhr"]) is not None
+
+
+def test_mirrored_pairs_deduped_and_coupled_links_flagged():
+    rng = np.random.default_rng(1)
+    idx = pd.date_range("2026-10-01", periods=90)
+    sleep = 7 + rng.normal(0, 1, 90)
+    df = pd.DataFrame({"sleep_h": sleep, "stress_avg": 35 - 3 * (sleep - 7) + rng.normal(0, 1, 90),
+                       "rhr": 55 + rng.normal(0, 1, 90)}, index=idx)
+    out, _ = insights.lag_insights(df)
+    pair = [i for i in out if {i.evidence["driver"], i.evidence["outcome"]} == {"sleep_h", "stress_avg"} and i.evidence["lag"] == 0]
+    assert len(pair) == 1                                   # not one per direction
+    assert any("Partly built in" in c for c in pair[0].caveats)
+
+
+def test_partial_import_day_and_in_progress_today(tmp_path):
+    from datetime import date as D
+    from app.ingest import normalize as N
+    assert N.is_partial_day({"durationInMilliseconds": 69_060_000}) and not N.is_partial_day({"durationInMilliseconds": 86_400_000})
+    c = db.connect(tmp_path / "p.db")
+    today = D.today()
+    for i in range(20):
+        d = (pd.Timestamp(today) - pd.Timedelta(days=19 - i)).strftime("%Y-%m-%d")
+        db.upsert_daily(c, d, {"steps": 9000, "rhr": 55, "hrv_overnight_avg": 50, "sleep_total_s": 25000})
+    last = pd.Timestamp(today).strftime("%Y-%m-%d")
+    db.upsert_daily(c, last, {"steps": 1200})            # in-progress today
+    df = data.load_frame(c)
+    assert pd.isna(df["steps"].iloc[-1]) and df["steps"].iloc[-2] == 9000 and df["rhr"].iloc[-1] == 55
+    db.clear_daily(c, last, ["steps"])
+    assert c.execute("SELECT steps FROM daily WHERE date=?", (last,)).fetchone()[0] is None
+
+
+def test_intensity_split_hidden_for_sparse_training():
+    from app.analytics import load as L
+    idx = pd.date_range("2026-10-01", periods=40, freq="D")
+    df = pd.DataFrame({"n_activities": 0.0, "easy_min": 0.0, "mod_min": 0.0, "hard_min": 0.0}, index=idx)
+    df.loc[idx[-3:], ["n_activities", "easy_min"]] = [1.0, 90.0]     # 270 easy minutes, but only 3 active days
+    assert L.intensity_distribution(df) is None
+    df.loc[idx[-10:], ["n_activities", "easy_min"]] = [1.0, 40.0]    # regular training -> shown
+    assert L.intensity_distribution(df)["easy_pct"] == 100.0

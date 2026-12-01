@@ -27,12 +27,15 @@ METRICS = {
 
 
 def rolling_baseline(s: pd.Series, window: int = 60, min_periods: int = 14) -> tuple[pd.Series, pd.Series]:
+    """Median and robust SD (IQR / 1.349) of the previous `window` days. IQR rather than a rolling MAD because a
+    median-of-deviations needs a *second* warm-up period, wasting a lot of a short history."""
     past = s.shift(1)
-    med = past.rolling(window, min_periods=min_periods).median()
-    mad = (past - med).abs().rolling(window, min_periods=min_periods).median() * MAD_TO_SD
+    roll = past.rolling(window, min_periods=min_periods)
+    med = roll.median()
+    sd = (roll.quantile(0.75) - roll.quantile(0.25)) / 1.349
     # floor the scale: a near-constant metric must not generate absurd z-scores
     floor = np.maximum(0.02 * med.abs(), 1e-6)
-    return med, mad.clip(lower=floor)
+    return med, sd.clip(lower=floor)
 
 
 def robust_z(s: pd.Series, window: int = 60, min_periods: int = 14) -> pd.Series:

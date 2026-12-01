@@ -6,6 +6,8 @@ import json
 import numpy as np
 import pandas as pd
 
+MIN_ACTIVE_DAYS_28 = 6      # load ratios need regular training behind them, otherwise they're noise
+MIN_BASE_ACTIVE_MIN = 60    # avg active minutes/week in the baseline weeks for a ramp-% to be meaningful
 EASY_FRAC, HARD_FRAC = 0.78, 0.88  # fraction of max HR separating easy / moderate / hard
 
 
@@ -89,6 +91,9 @@ def acwr(daily_load: pd.Series) -> pd.DataFrame:
 def weekly_summary(df: pd.DataFrame, weeks: int = 12) -> pd.DataFrame:
     w = df[["load", "active_min", "hard_min", "easy_min", "mod_min", "run_km"]].resample("W-SUN").sum(min_count=1)
     w["load_ramp_pct"] = (w["load"] / w["load"].shift(1).rolling(4, min_periods=3).mean() - 1) * 100
+    # a % change off a near-empty base is noise (one ride after nothing = "+600%"): need >= 60 active min/week before
+    prev_active = w["active_min"].shift(1).rolling(4, min_periods=3).mean()
+    w.loc[~(prev_active >= MIN_BASE_ACTIVE_MIN), "load_ramp_pct"] = np.nan
     return w.tail(weeks)
 
 
@@ -105,6 +110,8 @@ def monotony_strain(daily_load: pd.Series) -> dict | None:
 
 def intensity_distribution(df: pd.DataFrame, days: int = 28) -> dict | None:
     t = df.tail(days)
+    if int((t["n_activities"] > 0).sum()) < MIN_ACTIVE_DAYS_28:
+        return None
     easy, mod, hard = (t[c].sum(min_count=1) for c in ("easy_min", "mod_min", "hard_min"))
     tot = np.nansum([easy, mod, hard])
     if not tot or tot < 60:
@@ -117,6 +124,8 @@ def intensity_distribution(df: pd.DataFrame, days: int = 28) -> dict | None:
 
 def load_status(df: pd.DataFrame) -> dict | None:
     if "load" not in df or df["load"].notna().sum() < 28:
+        return None
+    if int((df["n_activities"].tail(28) > 0).sum()) < MIN_ACTIVE_DAYS_28:
         return None
     r = acwr(df["load"])
     last = r.iloc[-1]

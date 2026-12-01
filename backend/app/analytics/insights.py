@@ -148,10 +148,36 @@ def load_insights(df: pd.DataFrame) -> list[Insight]:
     return out
 
 
+# Links that exist partly by construction of Garmin's own algorithms (not independent discoveries).
+COUPLED = {
+    ("stress_avg", "body_battery_high"): "Garmin computes Body Battery partly from stress",
+    ("sleep_h", "body_battery_high"): "Garmin computes Body Battery recharge from sleep",
+    ("bedtime_h", "body_battery_high"): "Garmin computes Body Battery recharge from sleep",
+    ("stress_avg", "sleep_score"): "Garmin's sleep score includes stress during sleep",
+    ("sleep_h", "stress_avg"): "all-day average stress includes the hours you sleep, when stress is low",
+    ("stress_avg", "sleep_h"): "all-day average stress includes the hours you sleep, when stress is low",
+    ("bedtime_h", "stress_avg"): "all-day average stress includes sleeping hours",
+    ("stress_avg", "hrv_overnight_avg"): "Garmin derives its stress score from heart-rate variability",
+}
+
+
+def _dedupe_mirrors(keep: list) -> list:
+    """Same-night A->B and B->A are one finding: keep the stronger direction."""
+    best: dict = {}
+    for r in keep:
+        if r.lag == 0:
+            k = frozenset((r.driver, r.outcome))
+            if k not in best or (r.q, -abs(r.rho)) < (best[k].q, -abs(best[k].rho)):
+                best[k] = r
+    return [r for r in keep if r.lag != 0 or best[frozenset((r.driver, r.outcome))] is r]
+
+
 def lag_insights(df: pd.DataFrame) -> tuple[list[Insight], dict]:
     drivers = [d for d in DRIVERS if d in df and df[d].notna().sum() >= patterns.MIN_PAIRS]
     outcomes = [o for o in OUTCOMES if o in df and df[o].notna().sum() >= patterns.MIN_PAIRS]
     keep, n_tests = patterns.lagged_relationships(df, drivers, outcomes, skip=TRIVIAL)
+    keep = _dedupe_mirrors(keep)
+    keep.sort(key=lambda r: (r.driver, r.outcome) in COUPLED)      # independent findings first (stable)
     out = []
     for r in keep:
         if (r.driver, r.outcome) in TRIVIAL:
@@ -171,7 +197,9 @@ def lag_insights(df: pd.DataFrame) -> tuple[list[Insight], dict]:
             evidence={"driver": r.driver, "outcome": r.outcome, "lag": r.lag, "rho": r.rho, "q": r.q,
                       "p_raw": r.p, "n": r.n, "n_eff": r.n_eff, "slope": r.slope, "driver_sd": r.driver_sd,
                       "effect_per_sd": sd_effect, "tests_run": n_tests},
-            caveats=[N1_CAVEAT, f"Corrected for {n_tests} simultaneous tests, trends and weekday effects removed."],
+            caveats=([f"Partly built in: {COUPLED[(r.driver, r.outcome)]}, so this link is partly by design."]
+                     if (r.driver, r.outcome) in COUPLED else [])
+                    + [N1_CAVEAT, f"Corrected for {n_tests} simultaneous tests, trends and weekday effects removed."],
             key=f"{r.driver}|{r.outcome}"))
     return out, {"tests_run": n_tests, "drivers": drivers, "outcomes": outcomes}
 

@@ -96,3 +96,10 @@ def upsert_activity(conn: sqlite3.Connection, act_id: str, values: dict) -> None
     if vals:
         sets = ", ".join(f"{k}=?" for k in vals)
         conn.execute(f"UPDATE activities SET {sets} WHERE id=?", [*vals.values(), str(act_id)])
+
+
+def clear_daily(conn: sqlite3.Connection, date: str, cols) -> None:
+    """Explicitly NULL columns (upsert_daily never overwrites with None)."""
+    cols = [c for c in cols if c in DAILY_COLS]
+    if cols:
+        conn.execute(f"UPDATE daily SET {', '.join(c + '=NULL' for c in cols)} WHERE date=?", (date,))

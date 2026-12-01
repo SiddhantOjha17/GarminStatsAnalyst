@@ -100,7 +100,8 @@ def training(weeks: int = 12):
         df = _frame_or_404(c)
         wk = load.weekly_summary(df, weeks).reset_index()
         wk["date"] = wk["date"].dt.strftime("%Y-%m-%d")
-        ac = load.acwr(df["load"]).tail(120) if df["load"].notna().any() else None
+        status = load.load_status(df)
+        ac = load.acwr(df["load"]).tail(120) if status is not None else None
         acts = data.load_activities(c)
         recent = []
         if not acts.empty:
@@ -108,7 +109,8 @@ def training(weeks: int = 12):
             recent = r[["start", "type", "name", "duration_s", "distance_m", "avg_hr", "load"]].assign(
                 start=lambda x: x["start"].dt.strftime("%Y-%m-%d %H:%M")).to_dict("records")
         return _clean({
-            "weekly": wk.to_dict("records"), "status": load.load_status(df),
+            "weekly": wk.to_dict("records"), "status": status,
+            "enough_activity": status is not None,
             "intensity": load.intensity_distribution(df),
             "acwr": None if ac is None else {"dates": [d.strftime("%Y-%m-%d") for d in ac.index],
                                              "acwr": ac["acwr"].tolist(), "acute": ac["acute"].tolist(),
